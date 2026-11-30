@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coach Player</title>
+<style>
+/* Mirror glass: pure black reads as reflection, so only the figure, words and timer light up.
+   Portrait 1080x1920. Plain ES5 + SVG so it runs on the Mirror's old and new browser engines. */
+html, body { margin: 0; height: 100%; background: #000; color: #F1F3F5; overflow: hidden;
+  font-family: Roboto, "Helvetica Neue", Arial, sans-serif; }
+#app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column;
+  padding: 5.5vw 6vw 4vw; box-sizing: border-box; }
+.top { display: flex; justify-content: space-between; align-items: center; font-size: 2.6vw;
+  letter-spacing: .25em; text-transform: uppercase; color: #BAC1C7; font-weight: 500; }
+.top .wname { max-width: 75%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bars { display: flex; margin-top: 1.6vw; height: .9vw; }
+.bars i { flex: 1; margin-right: .6vw; border-radius: .5vw; background: #22272C; position: relative; overflow: hidden; }
+.bars i:last-child { margin-right: 0; }
+.bars i b { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #FF914D; }
+.bars i.done b { width: 100%; background: #0B8297; }
+.phase { margin-top: 5vw; font-size: 3.4vw; font-weight: 700; letter-spacing: .2em; }
+.phase:before { content: ""; display: inline-block; width: 2.4vw; height: 2.4vw; border-radius: 50%;
+  background: currentColor; margin-right: 1.6vw; vertical-align: .1vw; }
+.name { font-size: 8.6vw; font-weight: 700; line-height: 1.05; margin-top: 1.2vw; }
+.cue { font-size: 3.6vw; color: #BAC1C7; margin-top: 1.6vw; min-height: 4.6vw; }
+.stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
+.stage svg { width: 100%; height: auto; max-height: 100%; overflow: visible; }
+.meta { text-align: center; font-size: 3.4vw; letter-spacing: .2em; color: #5CE1E6; font-weight: 700; text-transform: uppercase; }
+.clock { text-align: center; font-size: 25vw; font-weight: 700; line-height: 1; color: #FF914D;
+  font-variant-numeric: tabular-nums; }
+.prog { height: 1.1vw; background: #22272C; border-radius: .6vw; margin: 2.4vw 9vw 0; overflow: hidden; }
+.prog b { display: block; height: 100%; width: 0; background: #FF914D; }
+.next { text-align: center; font-size: 3vw; color: #BAC1C7; margin-top: 3vw; min-height: 3.6vw; }
+.paused { position: absolute; left: 0; right: 0; top: 44%; text-align: center; font-size: 7vw; font-weight: 700;
+  letter-spacing: .3em; color: #F2B630; display: none; }
+.idle { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: none; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center; padding: 0 10vw; }
+.idle h1 { font-size: 7vw; margin: 0 0 3vw; }
+.idle p { font-size: 3.6vw; color: #BAC1C7; margin: 0; line-height: 1.4; }
+.c-ready { color: #F2B630; } .c-work { color: #FF914D; } .c-rest { color: #74C0FC; } .c-done { color: #7ED957; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="top"><span class="wname" id="wname"></span><span id="count"></span></div>
+  <div class="bars" id="bars"></div>
+  <div class="phase" id="phase"></div>
+  <div class="name" id="name"></div>
+  <div class="cue" id="cue"></div>
+  <div class="stage" id="stage"></div>
+  <div class="meta" id="meta"></div>
+  <div class="clock" id="clock"></div>
+  <div class="prog"><b id="prog"></b></div>
+  <div class="next" id="next"></div>
+</div>
+<div class="paused" id="paused">PAUSED</div>
+<div class="idle" id="idle"><h1 id="idleTitle">Ready when you are</h1><p id="idleText">Pick a workout on your phone to start.</p></div>
+<script src="coach-data.js"></script>
+<script>
+(function () {
+'use strict';
+var C = window.COACH || { movements: [], workouts: [], diagrams: {} };
+
+/* ---------- settings: ?w=<workout id>&ready=10&speed=1 ---------- */
+function params() {
+  var out = {}, q = (location.search || '').replace(/^\?/, '').split('&');
+  for (var i = 0; i < q.length; i++) { if (!q[i]) continue; var kv = q[i].split('=');
+    out[decodeURIComponent(kv[0])] = decodeURIComponent((kv[1] || '').replace(/\+/g, ' ')); }
+  return out;
+}
+var Q = params();
+var READY = Q.ready != null ? Math.max(0, parseInt(Q.ready, 10) || 0) : 10;
+var SPEED = parseFloat(Q.speed) || 1;
+function $(id) { return document.getElementById(id); }
+
+/* ---------- workouts (same rules as the Coach app's guided timer) ---------- */
+function norm(s) { return String(s).toLowerCase().split(/\s+/).map(function (w) { return w.replace(/s$/, ''); })
+  .join(' ').replace(/[^a-z0-9]/g, ''); }
+function moveByName(name) {
+  var n = norm(name), i, m; if (!n) return null;
+  for (i = 0; i < C.movements.length; i++) if (norm(C.movements[i].name) === n) return C.movements[i];
+  for (i = 0; i < C.movements.length; i++) { m = norm(C.movements[i].name); if (m.indexOf(n) === 0) return C.movements[i]; }
+  for (i = 0; i < C.movements.length; i++) { m = norm(C.movements[i].name); if (n.indexOf(m) === 0) return C.movements[i]; }
+  return null;
+}
+function parseStructure(str) {
+  return String(str || '').split(' | ').map(function (p) {
+    var m = p.trim().match(/^(\d+)x\s+(.+?)\/([^+]+?)\s*\+\s*(\d+)s rest$/i);
+    if (!m) return null;
+    var s = { rounds: +m[1], name: m[2], amt: m[3].trim(), rest: +m[4] };
+    if (/^\d+$/.test(s.amt)) { /* rep counts become a work interval, as in the Coach app */
+      var reps = +s.amt; if (s.rest === 0 && s.rounds > 1) { reps *= s.rounds; s.rounds = 1; }
+      var mv = moveByName(s.name), slow = mv && /Yoga|Tibetan|Mobility/.test(mv.category);
+      s.reps = reps;
+      s.amt = Math.max(20, Math.min(slow ? 90 : 60, Math.round(reps * (slow ? 4 : 3) / 5) * 5)) + 's';
+    }
+    return s;
+  }).filter(function (s) { return s; });
+}
+function buildPhases(w) {
+  var segs = parseStructure(w.structure), out = [];
+  segs.forEach(function (s, si) {
+    var m = moveByName(s.name), name = m ? m.name : s.name, secs = parseInt(s.amt, 10) || 30;
+    for (var r = 1; r <= (s.rounds || 1); r++) {
+      out.push({ kind: 'work', name: name, move: m, secs: secs, reps: s.reps, set: r, of: s.rounds || 1, si: si });
+      if (s.rest > 0) out.push({ kind: 'rest', secs: s.rest, si: si });
+    }
+  });
+  while (out.length && out[out.length - 1].kind === 'rest') out.pop();
+  if (out.length && READY > 0) out.unshift({ kind: 'ready', secs: READY, si: 0, name: out[0].name, move: out[0].move });
+  out.push({ kind: 'done', secs: 30, si: segs.length });
+  return { phases: out, segs: segs.length };
+}
+function findWorkout(id) {
+  var n = norm(id || '');
+  for (var i = 0; i < C.workouts.length; i++) if (C.workouts[i].id === id || norm(C.workouts[i].name) === n) return C.workouts[i];
+  return null;
+}
+
+/* ---------- diagrams: the Coach app's stick figures, animated start -> finish ---------- */
+var DG = { T: 30, NK: 3, HR: 6.5, UA: 15, FA: 14, TH: 18, SH: 18, FT: 5, GROUND: 114, BAR: 34, W: 200, H: 130 };
+var COL = { ink: '#F1F3F5', far: '#0B8297', acc: '#5CE1E6', prop: '#4A525A', glow: 'rgba(92,225,230,0.18)' };
+function rad(d) { return d * Math.PI / 180; }
+function vec(p, a, l) { return [p[0] + Math.cos(rad(a)) * l, p[1] - Math.sin(rad(a)) * l]; }
+function dflt(v, d) { return v == null ? d : v; }
+function joints(P) {
+  var hip = [0, 0], neck = vec(hip, P.t, DG.T), head = vec(neck, dflt(P.h, P.t), DG.NK + DG.HR);
+  var b = P.b || P.a, m = P.m || P.l;
+  var e1 = vec(neck, P.a[0], DG.UA), h1 = vec(e1, P.a[1], DG.FA), e2 = vec(neck, b[0], DG.UA), h2 = vec(e2, b[1], DG.FA);
+  var k1 = vec(hip, P.l[0], DG.TH), a1 = vec(k1, P.l[1], DG.SH), k2 = vec(hip, m[0], DG.TH), a2 = vec(k2, m[1], DG.SH);
+  var fo = P.front ? null : dflt(P.fo, 90);
+  var f1 = fo == null ? a1 : vec(a1, P.l[1] + dflt(P.fo1, fo), DG.FT), f2 = fo == null ? a2 : vec(a2, m[1] + dflt(P.fo2, fo), DG.FT);
+  return { hip: hip, neck: neck, head: head, e1: e1, h1: h1, e2: e2, h2: h2, k1: k1, a1: a1, k2: k2, a2: a2, f1: f1, f2: f2 };
+}
+function place(P, cx, anchorY) {
+  var J = joints(P), an = P.anchor || 'floor', dy = 0, k, my;
+  if (an === 'floor') {
+    var lows = [J.hip, J.k1, J.k2, J.a1, J.a2, J.f1, J.f2, J.h1, J.h2, J.e1, J.e2, J.neck];
+    my = J.head[1] + DG.HR; for (k = 0; k < lows.length; k++) my = Math.max(my, lows[k][1]);
+    dy = dflt(anchorY, DG.GROUND) - my - (P.air || 0);
+  } else if (an === 'bar') { dy = dflt(anchorY, DG.BAR) - Math.min(J.h1[1], J.h2[1]); }
+  else if (an === 'fixed') { dy = dflt(P.hy, DG.GROUND - 52); }
+  else if (an === 'hands') { dy = dflt(anchorY, 80) - Math.max(J.h1[1], J.h2[1]); }
+  var dx = dflt(cx, 100) + (P.dx || 0), out = {};
+  for (k in J) out[k] = [J[k][0] + dx, J[k][1] + dy + (P.dy || 0)];
+  return out;
+}
+function f1(n) { return Math.round(n * 10) / 10; }
+function ln(p, q, col, w, extra) {
+  return '<line x1="' + f1(p[0]) + '" y1="' + f1(p[1]) + '" x2="' + f1(q[0]) + '" y2="' + f1(q[1]) +
+    '" stroke="' + col + '" stroke-width="' + w + '" stroke-linecap="round"' + (extra || '') + '/>';
+}
+function figure(J, P, ghost) {
+  var c = ghost ? '#3B4146' : COL.ink, cf = ghost ? '#2A2F34' : COL.far, sw = ghost ? 3.2 : 4.4, s = '';
+  s += ln(J.neck, J.e2, cf, sw) + ln(J.e2, J.h2, cf, sw) + ln(J.hip, J.k2, cf, sw) + ln(J.k2, J.a2, cf, sw);
+  if (!P.front) s += ln(J.a2, J.f2, cf, sw - 1);
+  if (!ghost) { /* soft glow behind the near limbs */
+    s += ln(J.hip, J.neck, COL.glow, 13) + ln(J.hip, J.k1, COL.glow, 11) + ln(J.k1, J.a1, COL.glow, 11) +
+      ln(J.neck, J.e1, COL.glow, 11) + ln(J.e1, J.h1, COL.glow, 11);
+  }
+  if (P.arch) {
+    var mx = (J.hip[0] + J.neck[0]) / 2, my = (J.hip[1] + J.neck[1]) / 2, ang = rad(P.t + 90);
+    var cx = mx + Math.cos(ang) * P.arch, cy = my - Math.sin(ang) * P.arch;
+    s += '<path d="M' + f1(J.hip[0]) + ' ' + f1(J.hip[1]) + 'Q' + f1(cx) + ' ' + f1(cy) + ' ' + f1(J.neck[0]) + ' ' + f1(J.neck[1]) +
+      '" fill="none" stroke="' + c + '" stroke-width="' + (sw + 1.6) + '" stroke-linecap="round"/>';
+  } else s += ln(J.hip, J.neck, c, sw + 1.6);
+  s += ln(J.hip, J.k1, c, sw) + ln(J.k1, J.a1, c, sw) + (P.front ? '' : ln(J.a1, J.f1, c, sw - 1)) + ln(J.neck, J.e1, c, sw) + ln(J.e1, J.h1, c, sw);
+  s += '<circle cx="' + f1(J.head[0]) + '" cy="' + f1(J.head[1]) + '" r="' + DG.HR + '" fill="' + (ghost ? 'none' : COL.acc) +
+    '" stroke="' + (ghost ? c : COL.acc) + '" stroke-width="2"/>';
+  return s;
+}
+function props(list, Js) {
+  var out = '', G = DG.GROUND, J = Js[Js.length - 1], P = COL.prop;
+  function hy(fn) { var v = null; Js.forEach(function (j) { var y = fn(j); v = v == null ? y : (fn === minH ? Math.min(v, y) : Math.max(v, y)); }); return v; }
+  function minH(j) { return Math.min(j.h1[1], j.h2[1]); }
+  function maxH(j) { return Math.max(j.h1[1], j.h2[1]); }
+  (list || []).forEach(function (pr) {
+    var k = pr instanceof Array ? pr[0] : pr, arg = pr instanceof Array ? pr[1] : null, y, x, w;
+    if (k === 'bar') { y = arg == null ? DG.BAR : arg; out += ln([40, y], [160, y], P, 4) + ln([44, y], [44, 2], P, 2.5) + ln([156, y], [156, 2], P, 2.5); }
+    else if (k === 'lowbar') { y = hy(minH); x = Js[0].h1[0]; out += ln([x - 26, y], [x + 26, y], P, 4) + ln([x + 22, y], [x + 22, G], P, 2.5); }
+    else if (k === 'dipbars' || k === 'parallettes') { y = hy(maxH); x = J.h1[0]; out += ln([x - 30, y], [x + 30, y], P, 4) + ln([x + 24, y], [x + 24, G], P, 2.5) + ln([x - 24, y], [x - 24, G], P, 2.5); }
+    else if (k === 'rings') { y = hy(maxH); x = J.h1[0]; out += ln([x, 2], [x, y - 4], P, 1.6) + '<circle cx="' + f1(x) + '" cy="' + f1(y) + '" r="4.5" fill="none" stroke="' + P + '" stroke-width="2.4"/>'; }
+    else if (k === 'box' || k === 'bench') {
+      var feet = (arg && arg.on === 'feet') || (k === 'bench' && arg !== 'hands'); var j = feet ? [J.a1, J.a2] : [J.h1, J.h2];
+      y = Math.max(j[0][1], j[1][1]) + (feet ? 2 : 0); x = (j[0][0] + j[1][0]) / 2; w = (arg && arg.w) || 34;
+      out += '<rect x="' + f1(x - w / 2) + '" y="' + f1(y) + '" width="' + w + '" height="' + f1(Math.max(4, G - y)) + '" rx="2" fill="#15191D" stroke="' + P + '" stroke-width="2"/>';
+    }
+    else if (k === 'wall' || k === 'wallback') {
+      var xs = []; for (var q in J) xs.push(J[q][0]);
+      x = k === 'wallback' ? Math.min(J.neck[0], J.hip[0]) - 4 : arg === 'behind' ? Math.min.apply(null, xs) - 5 :
+        arg === 'front' ? Math.max.apply(null, xs) + 5 : (typeof arg === 'number' ? arg : Math.max(J.h1[0], J.h2[0]));
+      out += ln([x, 6], [x, G], P, 5);
+    }
+  });
+  return out;
+}
+/* blend two poses: angles, offsets and limb arrays */
+function lerpPose(A, B, t) {
+  var out = {}, k;
+  for (k in A) out[k] = A[k];
+  for (k in B) if (!(k in out)) out[k] = B[k];
+  ['t', 'h', 'fo', 'fo1', 'fo2', 'arch', 'air', 'dx', 'dy', 'hy'].forEach(function (n) {
+    if (A[n] != null || B[n] != null) {
+      var a = n === 'h' ? dflt(A.h, A.t) : dflt(A[n], n === 'fo' ? 90 : 0), b = n === 'h' ? dflt(B.h, B.t) : dflt(B[n], n === 'fo' ? 90 : 0);
+      out[n] = a + (b - a) * t;
+    }
+  });
+  ['a', 'b', 'l', 'm'].forEach(function (n) {
+    var a = A[n] || (n === 'b' ? A.a : n === 'm' ? A.l : null), b = B[n] || (n === 'b' ? B.a : n === 'm' ? B.l : null);
+    if (a && b) out[n] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  });
+  return out;
+}
+function ease(x) { return 0.5 - 0.5 * Math.cos(Math.PI * x); }
+function diagramFrame(spec, ms) {
+  if (!spec) return '';
+  var mode = spec.mode || 'move', body = '', Js = [], cyc = 2600 / SPEED;
+  if (mode === 'flow') {
+    var seq = spec.seq, n = seq.length, per = 1500 / SPEED, tt = (ms % (per * n)) / per, i = Math.floor(tt), fr = ease(Math.min(1, (tt - i) * 1.6));
+    var P = lerpPose(seq[i], seq[(i + 1) % n], fr), anc = P.anchor === 'bar' ? DG.BAR : DG.GROUND;
+    var J = place(P, 100, anc); Js.push(J); body = figure(J, P, false);
+  } else {
+    var s = spec.s, f = spec.f || spec.s, anchor = spec.anchor || f.anchor;
+    var sA = {}, fA = {}, k; for (k in s) sA[k] = s[k]; for (k in f) fA[k] = f[k];
+    sA.anchor = s.anchor || anchor; fA.anchor = f.anchor || anchor;
+    var ph = (ms % cyc) / cyc, t;
+    if (mode === 'hold') t = 1;
+    else if (mode === 'travel') t = ease(Math.min(1, ph * 1.25));
+    else t = ease(ph < 0.5 ? ph * 2 : 2 - ph * 2);
+    var sx = mode === 'travel' ? 100 - (spec.span || 38) : 100, fx = mode === 'travel' ? 100 + (spec.span || 38) : 100;
+    var Pm = lerpPose(sA, fA, t), Jm = place(Pm, sx + (fx - sx) * t, spec.ay);
+    var Jf = place(fA, fx, spec.ay);
+    Js = [place(sA, sx, spec.ay), Jf];
+    if (mode !== 'hold') body += figure(Jf, fA, true); /* faint finish pose as a target */
+    body += figure(Jm, Pm, false);
+  }
+  var ground = spec.noGround ? '' : spec.slope ? '<path d="M0 ' + (DG.GROUND + 14) + 'L200 ' + (DG.GROUND - 22) + '" stroke="' + COL.prop + '" stroke-width="2.5"/>' :
+    ln([6, DG.GROUND], [194, DG.GROUND], COL.prop, 2.5);
+  return '<svg viewBox="0 ' + (spec.anchor === 'bar' || (spec.f && spec.f.anchor === 'bar') || (spec.s && spec.s.anchor === 'bar') || (spec.props || []).join(',').indexOf('bar') >= 0 ? 0 : 24) + ' ' + DG.W + ' ' + (DG.H - ((spec.anchor === 'bar' || (spec.props || []).join(',').indexOf('bar') >= 0) ? 0 : 24)) + '" xmlns="http://www.w3.org/2000/svg">' + ground + props(spec.props, Js) + body + '</svg>';
+}
+
+/* ---------- sound: short beeps for the last 3 seconds and each change ---------- */
+var AC = null;
+function beep(f, d) {
+  try {
+    if (!AC) { var A = window.AudioContext || window.webkitAudioContext; if (!A) return; AC = new A(); }
+    var o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+    o.frequency.value = f; o.connect(g); g.connect(AC.destination);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.start(t); o.stop(t + d + 0.05);
+  } catch (e) {}
+}
+
+/* ---------- player ---------- */
+var W = findWorkout(Q.w), plan = W ? buildPhases(W) : null, idx = 0, left = 0, last = 0, paused = false, lastSec = -1, anim = 0;
+function cueFor(m, spec) { return (spec && spec.cue) || (m && m.breath) || ''; }
+function specFor(m) { return m ? C.diagrams[m.id] : null; }
+function nextWork(from) { for (var i = from + 1; i < plan.phases.length; i++) if (plan.phases[i].kind === 'work') return plan.phases[i]; return null; }
+function drawBars() {
+  var h = '', cur = plan.phases[idx], si = cur.si;
+  for (var i = 0; i < plan.segs; i++) h += '<i class="' + (i < si ? 'done' : '') + '"><b' + (i === si && cur.kind !== 'done' ? ' id="segb"' : '') + '></b></i>';
+  $('bars').innerHTML = h;
+}
+function enter(i) {
+  idx = Math.max(0, Math.min(i, plan.phases.length - 1));
+  var p = plan.phases[idx]; left = p.secs * 1000; lastSec = -1; anim = 0;
+  var show = p.kind === 'rest' ? nextWork(idx) : p.kind === 'done' ? null : (p.move || p.name ? p : nextWork(idx));
+  var label = { ready: 'GET READY', work: 'WORK', rest: 'REST', done: 'DONE' }[p.kind];
+  $('phase').className = 'phase c-' + p.kind; $('phase').textContent = label;
+  $('clock').className = 'clock c-' + p.kind; $('prog').style.background = { ready: '#F2B630', work: '#FF914D', rest: '#74C0FC', done: '#7ED957' }[p.kind];
+  if (p.kind === 'done') {
+    $('name').textContent = 'Nice work'; $('cue').textContent = W.name + ' complete.'; $('meta').textContent = '';
+    $('next').textContent = ''; $('stage').innerHTML = '';
+  } else {
+    var m = show && show.move, spec = specFor(m);
+    $('name').textContent = p.kind === 'rest' ? 'Next: ' + (show ? show.name : '') : (show ? show.name : '');
+    $('cue').textContent = cueFor(m, spec);
+    $('meta').textContent = p.kind === 'work' ? (p.reps ? p.reps + ' reps' : 'Set ' + p.set + ' of ' + p.of) +
+      (p.reps && p.of > 1 ? ' · set ' + p.set + ' of ' + p.of : '') : p.kind === 'rest' ? 'Breathe' : 'Starting with';
+    var after = p.kind === 'work' ? nextWork(idx) : null;
+    $('next').textContent = !after ? 'Last set' : after.name === p.name ? 'Then: set ' + after.set + ' of ' + after.of : 'Then: ' + after.name;
+  }
+  $('count').textContent = Math.min(plan.segs, p.si + 1) + ' / ' + plan.segs;
+  drawBars();
+  if (p.kind === 'work') beep(988, 0.35); else if (p.kind === 'rest') beep(523, 0.35); else if (p.kind === 'done') { beep(784, 0.25); setTimeout(function () { beep(1047, 0.5); }, 260); }
+}
+function fmt(ms) { var s = Math.max(0, Math.ceil(ms / 1000)), m = Math.floor(s / 60); return m + ':' + (s % 60 < 10 ? '0' : '') + (s % 60); }
+function frame(now) {
+  var dt = last ? Math.min(1000, now - last) : 0; last = now;
+  if (!paused) {
+    left -= dt; anim += dt;
+    var p = plan.phases[idx], sec = Math.ceil(left / 1000);
+    if (sec !== lastSec) { lastSec = sec; if (sec <= 3 && sec > 0 && p.kind !== 'done') beep(660, 0.12); }
+    if (left <= 0) { if (idx < plan.phases.length - 1) enter(idx + 1); else { left = 0; } }
+  }
+  var cur = plan.phases[idx];
+  $('clock').textContent = cur.kind === 'done' ? '✓' : fmt(left);
+  var frac = 1 - Math.max(0, left) / (cur.secs * 1000);
+  $('prog').style.width = (frac * 100).toFixed(1) + '%';
+  var sb = document.getElementById('segb'); if (sb) sb.style.width = (frac * 100).toFixed(1) + '%';
+  if (cur.kind !== 'done') {
+    var show = cur.kind === 'rest' ? nextWork(idx) : (cur.move ? cur : nextWork(idx));
+    $('stage').innerHTML = diagramFrame(specFor(show && show.move), paused ? 0 : anim);
+  }
+  window.requestAnimationFrame(frame);
+}
+
+/* controls for phone, clicker and (later) air buttons */
+var player = window.player = {
+  pause: function () { paused = true; $('paused').style.display = 'block'; },
+  resume: function () { paused = false; $('paused').style.display = 'none'; },
+  toggle: function () { if (paused) player.resume(); else player.pause(); },
+  next: function () { if (plan) enter(idx + 1); },
+  prev: function () { if (plan) enter(left > (plan.phases[idx].secs * 1000 - 3000) ? idx - 1 : idx); },
+  restart: function () { if (plan) enter(0); }
+};
+document.addEventListener('keydown', function (e) {
+  var k = e.keyCode;
+  if (k === 32 || k === 13 || k === 179) player.toggle();
+  else if (k === 39 || k === 34 || k === 176) player.next();
+  else if (k === 37 || k === 33 || k === 177) player.prev();
+});
+
+if (!W) {
+  $('app').style.display = 'none'; $('idle').style.display = 'flex';
+  if (Q.w) { $('idleTitle').textContent = 'Workout not found'; $('idleText').textContent = '"' + Q.w + '" is not in the Coach library.'; }
+} else {
+  $('wname').textContent = W.name;
+  enter(0);
+  window.requestAnimationFrame(frame);
+}
+})();
+</script>
+</body>
+</html>
