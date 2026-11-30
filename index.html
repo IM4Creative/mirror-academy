@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mirror Academy</title>
+<style>
+/* Mirror screen: pure black reads as reflection, so only the figure, text and timer light up.
+   Logical canvas is 1080x1920 portrait (the Mirror's panel). Written for an old Android 6 WebView:
+   ES5 script, canvas 2D only, no newer CSS. */
+html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function () {
+'use strict';
+
+/* ---------------- Settings (URL: ?plan=starter&work=40&rest=20&loop=1&mode=class|library&move=squat&speed=1) ---------------- */
+function params() {
+  var out = {}, q = (window.location.search || '').replace(/^\?/, '').split('&');
+  for (var i = 0; i < q.length; i++) {
+    if (!q[i]) continue;
+    var kv = q[i].split('=');
+    out[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || '');
+  }
+  return out;
+}
+var Q = params();
+var WORK = parseInt(Q.work, 10) || 40;
+var REST = parseInt(Q.rest, 10) || 20;
+var READY = 8;
+var LOOP = Q.loop !== '0';
+var SPEED = parseFloat(Q.speed) || 1;
+
+/* ---------------- Look ---------------- */
+var C = {
+  ink: '#F1F3F5', muted: '#BAC1C7', dim: '#3B4146', rail: '#22272C',
+  limb: '#5CE1E6', limbFar: '#0B8297', glow: 'rgba(92,225,230,0.16)',
+  orange: '#FF914D', sky: '#74C0FC', green: '#7ED957', gold: '#F2B630',
+  push: '#FF914D', pull: '#4C8DFF', legs: '#FFBD59', core: '#9B7BF4', skill: '#E2574C'
+};
+var FONT = 'Roboto, "Helvetica Neue", Arial, sans-serif';
+
+/* ---------------- Body model (side view, facing right) ----------------
+   Angles are degrees for each bone's direction: 0 = straight down, 90 = forward (right), 180 = up, -90 = back.
+   N = near limbs (bright), F = far limbs (dim). Units are about metres; floor is y = 0, up is negative y. */
+var LEN = { TORSO: 0.52, HEADOFF: 0.19, HEADR: 0.11, UA: 0.30, FA: 0.28, TH: 0.44, SH: 0.43, FT: 0.15 };
+var BASE = { t: 180, hd: 180, uaN: 3, faN: 8, uaF: -3, faF: 4, thN: 0, shN: 0, ftN: 90, thF: 0, shF: 0, ftF: 90, hx: 0, hy: 0 };
+var FARKEY = { uaF: 'uaN', faF: 'faN', thF: 'thN', shF: 'shN', ftF: 'ftN' };
+function P(o) {
+  var p = {}, k;
+  for (k in BASE) p[k] = BASE[k];
+  for (k in o) p[k] = o[k];
+  for (k in FARKEY) { if (!(k in o) && (FARKEY[k] in o)) p[k] = o[FARKEY[k]]; }
+  return p;
+}
+
+/* ---------------- Move library ----------------
+   Cues come from academy-workout.html (STE). poses = keyframes; cycle = [pose, seconds to reach it] and loops.
+   When recorded moves arrive, a move can carry `frames` (joint positions per frame) instead of poses. */
+var MOVES = {
+  squat: {
+    name: 'Bodyweight squat', branch: 'legs', kind: 'reps',
+    cue: 'Hips below the knees. Heels stay down.',
+    anchor: { j: 'anN', at: [0, -0.06] },
+    poses: {
+      up: P({ uaN: 2, faN: 6 }),
+      down: P({ t: 138, hd: 150, thN: 100, shN: -32, uaN: 88, faN: 90 })
+    },
+    cycle: [['up', 0.5], ['down', 1.7], ['down', 0.3], ['up', 1.1]]
+  },
+  pushup: {
+    name: 'Push-up', branch: 'push', kind: 'reps',
+    cue: 'Elbows about 45° from the ribs. Lock out every rep.',
+    anchor: { j: 'anN', at: [-0.8, -0.13] },
+    hands: [0.51, -0.02], bend: 1,
+    poses: {
+      up: P({ t: 110, hd: 108, thN: -70, shN: -70, ftN: 25 }),
+      down: P({ t: 96, hd: 97, thN: -84, shN: -84, ftN: 25 })
+    },
+    cycle: [['up', 0.5], ['down', 1.6], ['down', 0.25], ['up', 1.0]]
+  },
+  bridge: {
+    name: 'Glute bridge', branch: 'legs', kind: 'reps',
+    cue: 'Push through the heels. Pause at the top.',
+    anchor: { j: 'anN', at: [0.35, -0.06] },
+    poses: {
+      down: P({ t: -84, hd: -102, thN: 145, shN: 15, ftN: 90, uaN: 93, faN: 91 }),
+      up: P({ t: -62, hd: -100, thN: 118, shN: 15, ftN: 90, uaN: 93, faN: 91 })
+    },
+    cycle: [['down', 0.6], ['up', 1.2], ['up', 0.8], ['down', 1.4]]
+  },
+  pullup: {
+    name: 'Pull-up', branch: 'pull', kind: 'reps',
+    cue: 'Start from a dead hang. Chin goes over the bar.',
+    hands: [0.06, -2.26], bend: 1, equip: 'bar',
+    poses: {
+      hang: P({ hx: -0.02, hy: -1.17, t: 180, hd: 180, thN: 6, shN: -20, ftN: 60, thF: 2, shF: -14, ftF: 64 }),
+      top: P({ hx: -0.08, hy: -1.70, t: 174, hd: 178, thN: 12, shN: -26, ftN: 58, thF: 8, shF: -20, ftF: 62 })
+    },
+    cycle: [['hang', 0.6], ['top', 1.2], ['top', 0.4], ['hang', 1.6]]
+  },
+  plank: {
+    name: 'Plank', branch: 'core', kind: 'hold',
+    cue: 'Squeeze the glutes. Push the floor away.',
+    anchor: { j: 'anN', at: [-0.8, -0.13] },
+    poses: {
+      a: P({ t: 98, hd: 100, thN: -82, shN: -82, ftN: 25, uaN: 0, faN: 90 }),
+      b: P({ t: 97.2, hd: 99, thN: -82.5, shN: -82.5, ftN: 25, uaN: 0.6, faN: 90 })
+    },
+    cycle: [['a', 1.6], ['b', 1.6]]
+  },
+  hollow: {
+    name: 'Hollow hold', branch: 'core', kind: 'hold',
+    cue: 'Arms by the ears, legs straight and low.',
+    poses: {
+      a: P({ hx: 0, hy: -0.08, t: -112, hd: -115, uaN: -102, faN: -98, thN: 104, shN: 104, ftN: 115 }),
+      b: P({ hx: 0, hy: -0.08, t: -110.5, hd: -114, uaN: -101, faN: -97, thN: 103, shN: 103, ftN: 114 })
+    },
+    cycle: [['a', 1.5], ['b', 1.5]]
+  },
+  idle: {
+    name: 'Stand tall', branch: 'skill', kind: 'hold', cue: '',
+    anchor: { j: 'anN', at: [0, -0.06] },
+    poses: { a: P({}), b: P({ t: 179, uaN: 5, faN: 10 }) },
+    cycle: [['a', 1.8], ['b', 1.8]]
+  },
+  win: {
+    name: 'Nice work', branch: 'skill', kind: 'hold', cue: '',
+    anchor: { j: 'anN', at: [0, -0.06] },
+    poses: {
+      a: P({ uaN: 135, faN: 148, uaF: 125, faF: 140 }),
+      b: P({ uaN: 128, faN: 155, uaF: 132, faF: 146 })
+    },
+    cycle: [['a', 0.7], ['b', 0.7]]
+  }
+};
+var PLANS = { starter: ['squat', 'pushup', 'bridge', 'pullup', 'plank', 'hollow'] };
+
+/* ---------------- Solve a pose into joint positions ---------------- */
+function vec(a, len) { var r = a * Math.PI / 180; return [Math.sin(r) * len, Math.cos(r) * len]; }
+function add(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+function ik(s, t, a, b, sign) {
+  var dx = t[0] - s[0], dy = t[1] - s[1], d = Math.sqrt(dx * dx + dy * dy);
+  var maxd = a + b - 0.0001, mind = Math.abs(a - b) + 0.001;
+  if (d > maxd) d = maxd;
+  if (d < mind) d = mind;
+  var base = Math.atan2(dy, dx);
+  var c = (a * a + d * d - b * b) / (2 * a * d);
+  if (c > 1) c = 1; if (c < -1) c = -1;
+  var ang = base + sign * Math.acos(c);
+  var el = [s[0] + Math.cos(ang) * a, s[1] + Math.sin(ang) * a];
+  var ex = t[0] - el[0], ey = t[1] - el[1], ed = Math.sqrt(ex * ex + ey * ey) || 1;
+  return [el, [el[0] + ex / ed * b, el[1] + ey / ed * b]];
+}
+/* Joint format (also the target format for recorded moves):
+   { hip, neck, head, elN, wrN, elF, wrF, knN, anN, toN, knF, anF, toF } each [x, y]. */
+function solve(m, p) {
+  var j = {};
+  j.hip = [p.hx, p.hy];
+  j.neck = add(j.hip, vec(p.t, LEN.TORSO));
+  j.head = add(j.neck, vec(p.hd, LEN.HEADOFF));
+  j.elN = add(j.neck, vec(p.uaN, LEN.UA)); j.wrN = add(j.elN, vec(p.faN, LEN.FA));
+  j.elF = add(j.neck, vec(p.uaF, LEN.UA)); j.wrF = add(j.elF, vec(p.faF, LEN.FA));
+  j.knN = add(j.hip, vec(p.thN, LEN.TH)); j.anN = add(j.knN, vec(p.shN, LEN.SH)); j.toN = add(j.anN, vec(p.ftN, LEN.FT));
+  j.knF = add(j.hip, vec(p.thF, LEN.TH)); j.anF = add(j.knF, vec(p.shF, LEN.SH)); j.toF = add(j.anF, vec(p.ftF, LEN.FT));
+  var k;
+  if (m.anchor) {
+    var a = j[m.anchor.j], dx = m.anchor.at[0] - a[0], dy = m.anchor.at[1] - a[1];
+    for (k in j) j[k] = [j[k][0] + dx, j[k][1] + dy];
+  }
+  if (m.hands) {
+    var n = ik(j.neck, m.hands, LEN.UA, LEN.FA, m.bend);
+    j.elN = n[0]; j.wrN = n[1]; j.elF = n[0]; j.wrF = n[1];
+  }
+  return j;
+}
+
+/* ---------------- Animate along the keyframe cycle ---------------- */
+function ease(f) { return 0.5 - 0.5 * Math.cos(Math.PI * f); }
+function cycleLen(m) { var s = 0; for (var i = 0; i < m.cycle.length; i++) s += m.cycle[i][1]; return s; }
+function sample(m, time) {
+  var total = m._len || (m._len = cycleLen(m));
+  var tt = time % total; if (tt < 0) tt += total;
+  var n = m.cycle.length;
+  for (var i = 0; i < n; i++) {
+    var dur = m.cycle[i][1];
+    if (tt <= dur || i === n - 1) {
+      var from = m.poses[m.cycle[(i - 1 + n) % n][0]], to = m.poses[m.cycle[i][0]];
+      var f = ease(Math.min(1, dur ? tt / dur : 1)), p = {};
+      for (var k in to) p[k] = from[k] + (to[k] - from[k]) * f;
+      return solve(m, p);
+    }
+    tt -= dur;
+  }
+}
+function bounds(m) {
+  if (m._box) return m._box;
+  var b = { x0: 99, x1: -99, y0: 99, y1: 0.02 }, total = cycleLen(m);
+  for (var s = 0; s <= 40; s++) {
+    var j = sample(m, total * s / 40);
+    for (var k in j) {
+      var r = k === 'head' ? LEN.HEADR : 0.03;
+      b.x0 = Math.min(b.x0, j[k][0] - r); b.x1 = Math.max(b.x1, j[k][0] + r);
+      b.y0 = Math.min(b.y0, j[k][1] - r); b.y1 = Math.max(b.y1, j[k][1] + r);
+    }
+  }
+  if (m.equip === 'bar') { b.y0 = Math.min(b.y0, -2.36); b.x0 = Math.min(b.x0, -0.5); b.x1 = Math.max(b.x1, 0.62); }
+  return (m._box = b);
+}
+
+/* ---------------- Canvas ---------------- */
+var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+var W = 1080, H = 1920, view = { s: 1, ox: 0, oy: 0 };
+function resize() {
+  var dpr = window.devicePixelRatio || 1, w = window.innerWidth, h = window.innerHeight;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  var s = Math.min(w / W, h / H);
+  view.s = s * dpr; view.ox = (w - W * s) / 2 * dpr; view.oy = (h - H * s) / 2 * dpr;
+}
+window.addEventListener('resize', resize);
+resize();
+
+function font(size, weight) { return (weight || 800) + ' ' + size + 'px ' + FONT; }
+function text(str, x, y, size, color, align, weight, maxW) {
+  ctx.font = font(size, weight);
+  if (maxW) { while (size > 24 && ctx.measureText(str).width > maxW) { size -= 4; ctx.font = font(size, weight); } }
+  ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(str, x, y);
+}
+function spaced(str) { return str.split('').join(' '); }
+function wrap(str, x, y, size, color, maxW, lineH, maxLines) {
+  ctx.font = font(size, 600);
+  var words = str.split(' '), line = '', lines = [];
+  for (var i = 0; i < words.length; i++) {
+    var test = line ? line + ' ' + words[i] : words[i];
+    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = words[i]; } else line = test;
+  }
+  if (line) lines.push(line);
+  for (var l = 0; l < lines.length && l < maxLines; l++) text(lines[l], x, y + l * lineH, size, color, 'center', 600);
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.arc(x + w - r, y + r, r, -Math.PI / 2, 0);
+  ctx.lineTo(x + w, y + h - r); ctx.arc(x + w - r, y + h - r, r, 0, Math.PI / 2);
+  ctx.lineTo(x + r, y + h); ctx.arc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
+  ctx.lineTo(x, y + r); ctx.arc(x + r, y + r, r, Math.PI, Math.PI * 1.5);
+  ctx.closePath();
+}
+
+/* ---------------- Draw the stick figure ---------------- */
+var ZONE = { x: 70, y: 560, w: 940, h: 680 };
+function camera(m) {
+  var b = bounds(m), bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+  var s = Math.min(ZONE.w / bw, ZONE.h / bh, 430);
+  return { s: s, ox: ZONE.x + ZONE.w / 2 - (b.x0 + bw / 2) * s, oy: ZONE.y + ZONE.h - b.y1 * s, b: b };
+}
+function drawFigure(m, j, alpha) {
+  var cam = camera(m), s = cam.s;
+  function X(p) { return cam.ox + p[0] * s; }
+  function Y(p) { return cam.oy + p[1] * s; }
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+  // floor + equipment
+  ctx.strokeStyle = C.dim; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(ZONE.x, Y([0, 0])); ctx.lineTo(ZONE.x + ZONE.w, Y([0, 0])); ctx.stroke();
+  if (m.equip === 'bar') {
+    ctx.strokeStyle = C.dim; ctx.lineWidth = 0.025 * s;
+    ctx.beginPath();
+    ctx.moveTo(X([-0.45, 0]), Y([0, 0])); ctx.lineTo(X([-0.45, 0]), Y([0, -2.28]));
+    ctx.lineTo(X([0.58, 0]), Y([0, -2.28])); ctx.lineTo(X([0.58, 0]), Y([0, 0]));
+    ctx.stroke();
+    ctx.strokeStyle = C.muted; ctx.lineWidth = 0.035 * s;
+    ctx.beginPath(); ctx.moveTo(X([-0.45, 0]), Y([0, -2.27])); ctx.lineTo(X([0.58, 0]), Y([0, -2.27])); ctx.stroke();
+  }
+
+  var far = 0.035 * s;
+  function path(pts, off) {
+    ctx.beginPath();
+    for (var i = 0; i < pts.length; i++) {
+      var px = X(pts[i]) - off, py = Y(pts[i]) - off * 0.35;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+  var neckBase = j.neck;
+  var hx = j.head[0] - j.neck[0], hy = j.head[1] - j.neck[1], hl = Math.sqrt(hx * hx + hy * hy) || 1;
+  var headEdge = [j.head[0] - hx / hl * LEN.HEADR, j.head[1] - hy / hl * LEN.HEADR];
+  var segs = [
+    { pts: [j.hip, j.knF, j.anF, j.toF], far: true },
+    { pts: [j.neck, j.elF, j.wrF], far: true },
+    { pts: [j.hip, neckBase, headEdge], far: false },
+    { pts: [j.hip, j.knN, j.anN, j.toN], far: false },
+    { pts: [j.neck, j.elN, j.wrN], far: false }
+  ];
+  var lw = 0.06 * s;
+  // soft glow pass (cheaper than shadowBlur on the Mirror's chip)
+  ctx.strokeStyle = C.glow; ctx.lineWidth = lw * 2.8;
+  for (var g = 0; g < segs.length; g++) path(segs[g].pts, segs[g].far ? far : 0);
+  ctx.beginPath(); ctx.arc(X(j.head), Y(j.head), LEN.HEADR * s + lw * 0.9, 0, Math.PI * 2); ctx.fillStyle = C.glow; ctx.fill();
+  // limbs
+  for (var i = 0; i < segs.length; i++) {
+    ctx.strokeStyle = segs[i].far ? C.limbFar : C.limb;
+    ctx.lineWidth = segs[i].far ? lw * 0.85 : lw;
+    path(segs[i].pts, segs[i].far ? far : 0);
+  }
+  // head
+  ctx.beginPath(); ctx.arc(X(j.head), Y(j.head), LEN.HEADR * s, 0, Math.PI * 2);
+  ctx.strokeStyle = C.limb; ctx.lineWidth = lw * 0.8; ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------------- Class sequence ---------------- */
+function buildSteps() {
+  var steps = [];
+  if (Q.move && MOVES[Q.move]) { steps.push({ type: 'demo', move: Q.move, dur: 1e9 }); return steps; }
+  var plan = PLANS[Q.plan] || PLANS.starter;
+  if (Q.mode === 'library') {
+    for (var l = 0; l < plan.length; l++) steps.push({ type: 'demo', move: plan[l], dur: 14, idx: l, of: plan.length });
+    return steps;
+  }
+  steps.push({ type: 'ready', move: plan[0], dur: READY, idx: 0, of: plan.length });
+  for (var i = 0; i < plan.length; i++) {
+    steps.push({ type: 'work', move: plan[i], dur: WORK, idx: i, of: plan.length });
+    if (i < plan.length - 1) steps.push({ type: 'rest', move: plan[i + 1], dur: REST, idx: i + 1, of: plan.length });
+  }
+  steps.push({ type: 'done', move: 'win', dur: 25, idx: plan.length, of: plan.length });
+  return steps;
+}
+var steps = buildSteps(), si = 0;
+function now() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
+var stepStart = now(), paused = false, pausedAt = 0;
+function go(i) {
+  if (i >= steps.length) i = LOOP ? 0 : steps.length - 1;
+  if (i < 0) i = 0;
+  si = i; stepStart = now(); if (paused) pausedAt = stepStart;
+}
+function clock(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  var m = Math.floor(sec / 60), s = sec % 60;
+  return m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+/* ---------------- Screen layout ---------------- */
+var PHASE = {
+  ready: { label: 'GET READY', color: C.gold },
+  work: { label: 'WORK', color: C.orange },
+  rest: { label: 'REST · NEXT UP', color: C.sky },
+  demo: { label: 'MOVE LIBRARY', color: C.limb },
+  done: { label: 'CLASS DONE', color: C.green }
+};
+function draw(t) {
+  var st = steps[si], m = MOVES[st.move], el = (t - stepStart) / 1000, left = st.dur - el, ph = PHASE[st.type];
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(view.s, 0, 0, view.s, view.ox, view.oy);
+
+  // top rail: name + progress
+  text(spaced('CALISTHENICS ACADEMY'), 70, 104, 34, C.muted, 'left', 800);
+  ctx.beginPath(); ctx.arc(70 + ctx.measureText(spaced('CALISTHENICS ACADEMY')).width + 26, 92, 9, 0, Math.PI * 2);
+  ctx.fillStyle = C.orange; ctx.fill();
+  if (st.of) {
+    text(Math.min(st.idx + 1, st.of) + ' / ' + st.of, 1010, 104, 34, C.muted, 'right', 800);
+    var gap = 12, segW = (940 - gap * (st.of - 1)) / st.of;
+    for (var i = 0; i < st.of; i++) {
+      var done = i < st.idx || (i === st.idx && st.type === 'done');
+      var cur = i === st.idx && st.type !== 'done';
+      roundRect(70 + i * (segW + gap), 136, segW, 10, 5);
+      ctx.fillStyle = done ? C.limbFar : C.rail; ctx.fill();
+      if (cur && (st.type === 'work' || st.type === 'demo')) {
+        roundRect(70 + i * (segW + gap), 136, Math.max(10, segW * Math.min(1, el / st.dur)), 10, 5);
+        ctx.fillStyle = ph.color; ctx.fill();
+      }
+    }
+  }
+
+  // phase label + move name + cue
+  var title = st.type === 'done' ? 'Nice work.' : m.name;
+  ctx.beginPath(); ctx.arc(84, 232, 13, 0, Math.PI * 2);
+  ctx.fillStyle = st.type === 'done' ? C.green : C[m.branch]; ctx.fill();
+  text(spaced(ph.label), 116, 246, 38, ph.color, 'left', 800);
+  text(title, 540, 362, 112, C.ink, 'center', 900, 940);
+  var cue = st.type === 'done' ? 'Move well. Move often.' : m.cue;
+  if (cue) wrap(cue, 540, 438, 44, C.muted, 900, 56, 2);
+
+  // figure (rest previews the next move, a little dimmer and slower)
+  var animT = (st.type === 'rest' ? el * 0.7 : el) * SPEED;
+  drawFigure(m, sample(m, animT), st.type === 'rest' ? 0.55 : 1);
+
+  // rep / hold note under the figure
+  if (st.type === 'work' || st.type === 'demo') {
+    var note = m.kind === 'hold' ? 'HOLD' : 'REP ' + (Math.floor(animT / cycleLen(m)) + 1);
+    text(spaced(note), 540, 1316, 50, C.limb, 'center', 800);
+  }
+
+  // big timer
+  if (st.type === 'ready' || st.type === 'work' || st.type === 'rest') {
+    var size = 230, pulse = left <= 3.2 && left > 0 ? 1 + 0.05 * Math.sin(el * Math.PI * 2) : 1;
+    ctx.save();
+    ctx.translate(540, 1560); ctx.scale(pulse, pulse);
+    text(clock(left), 0, 0, size, ph.color, 'center', 900);
+    ctx.restore();
+    roundRect(240, 1610, 600, 14, 7); ctx.fillStyle = C.rail; ctx.fill();
+    roundRect(240, 1610, Math.max(14, 600 * Math.max(0, Math.min(1, left / st.dur))), 14, 7);
+    ctx.fillStyle = ph.color; ctx.fill();
+  }
+  if (paused) text(spaced('PAUSED'), 540, 1720, 44, C.gold, 'center', 800);
+}
+
+/* ---------------- Loop + test controls (keyboard / click; the Mirror itself runs hands-free) ---------------- */
+var raf = window.requestAnimationFrame || window.webkitRequestAnimationFrame || function (f) { return setTimeout(function () { f(now()); }, 33); };
+function frame() {
+  var t = paused ? pausedAt : now();
+  if (!paused && (t - stepStart) / 1000 >= steps[si].dur) go(si + 1);
+  draw(paused ? pausedAt : now());
+  raf(frame);
+}
+function togglePause() {
+  if (paused) { stepStart += now() - pausedAt; paused = false; }
+  else { paused = true; pausedAt = now(); }
+}
+document.addEventListener('keydown', function (e) {
+  var k = e.keyCode;
+  if (k === 32) { togglePause(); e.preventDefault(); }
+  else if (k === 39) go(si + 1);
+  else if (k === 37) go(si - 1);
+});
+cv.addEventListener('click', function () { go(si + 1); });
+
+/* ?grid=1 : pose sheet, every keyframe of every move, for checking poses */
+function poseSheet() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(view.s, 0, 0, view.s, view.ox, view.oy);
+  var cells = [], id, k;
+  for (id in MOVES) for (k in MOVES[id].poses) cells.push([id, k]);
+  var cols = 3, cw = W / cols, ch = 300;
+  var keepZone = ZONE;
+  for (var i = 0; i < cells.length; i++) {
+    var m = MOVES[cells[i][0]], x = (i % cols) * cw, y = Math.floor(i / cols) * ch;
+    ZONE = { x: x + 20, y: y + 50, w: cw - 40, h: ch - 70 };
+    m._box = null; bounds(m);
+    drawFigure(m, solve(m, m.poses[cells[i][1]]), 1);
+    text(cells[i][0] + ' · ' + cells[i][1], x + cw / 2, y + 38, 28, C.muted, 'center', 700);
+  }
+  ZONE = keepZone;
+  for (id in MOVES) MOVES[id]._box = null;
+}
+if (Q.grid) { poseSheet(); return; }
+raf(frame);
+})();
+</script>
+</body>
+</html>
