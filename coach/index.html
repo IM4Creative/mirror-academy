@@ -17,20 +17,20 @@ html, body { margin: 0; height: 100%; background: #000; color: #F1F3F5; overflow
 .bars { display: flex; margin-top: 1.6vw; height: .9vw; }
 .bars i { flex: 1; margin-right: .6vw; border-radius: .5vw; background: #22272C; position: relative; overflow: hidden; }
 .bars i:last-child { margin-right: 0; }
-.bars i b { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #FF914D; }
-.bars i.done b { width: 100%; background: #0B8297; }
+.bars i b { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #FF914D; transform: scaleX(0); -webkit-transform: scaleX(0); transform-origin: 0 0; -webkit-transform-origin: 0 0; }
+.bars i.done b { transform: none; -webkit-transform: none; background: #0B8297; }
 .phase { margin-top: 5vw; font-size: 3.4vw; font-weight: 700; letter-spacing: .2em; }
 .phase:before { content: ""; display: inline-block; width: 2.4vw; height: 2.4vw; border-radius: 50%;
   background: currentColor; margin-right: 1.6vw; vertical-align: .1vw; }
 .name { font-size: 8.6vw; font-weight: 700; line-height: 1.05; margin-top: 1.2vw; }
 .cue { font-size: 3.6vw; color: #BAC1C7; margin-top: 1.6vw; min-height: 4.6vw; }
 .stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
-.stage svg { width: 100%; height: auto; max-height: 100%; overflow: visible; }
+.stage { overflow: hidden; }
 .meta { text-align: center; font-size: 3.4vw; letter-spacing: .2em; color: #5CE1E6; font-weight: 700; text-transform: uppercase; }
 .clock { text-align: center; font-size: 25vw; font-weight: 700; line-height: 1; color: #FF914D;
   font-variant-numeric: tabular-nums; }
 .prog { height: 1.1vw; background: #22272C; border-radius: .6vw; margin: 2.4vw 9vw 0; overflow: hidden; }
-.prog b { display: block; height: 100%; width: 0; background: #FF914D; }
+.prog b { display: block; height: 100%; width: 100%; background: #FF914D; transform: scaleX(0); -webkit-transform: scaleX(0); transform-origin: 0 0; -webkit-transform-origin: 0 0; will-change: transform; }
 .next { text-align: center; font-size: 3vw; color: #BAC1C7; margin-top: 3vw; min-height: 3.6vw; }
 .paused { position: absolute; left: 0; right: 0; top: 44%; text-align: center; font-size: 7vw; font-weight: 700;
   letter-spacing: .3em; color: #F2B630; display: none; }
@@ -213,31 +213,78 @@ function lerpPose(A, B, t) {
   return out;
 }
 function ease(x) { return 0.5 - 0.5 * Math.cos(Math.PI * x); }
-function diagramFrame(spec, ms) {
-  if (!spec) return '';
-  var mode = spec.mode || 'move', body = '', Js = [], cyc = 2600 / SPEED;
+/* Fast stage: the parts that do not move (floor, props, faint finish pose) become one image per move;
+   a canvas on top redraws only the moving figure each frame. */
+var ST = { spec: null, vy: 0, vh: DG.H, cv: null, cx: null, img: null, w: 0, h: 0, sc: 1 };
+function poseAt(spec, ms) {
+  var mode = spec.mode || 'move', cyc = 2600 / SPEED;
   if (mode === 'flow') {
     var seq = spec.seq, n = seq.length, per = 1500 / SPEED, tt = (ms % (per * n)) / per, i = Math.floor(tt), fr = ease(Math.min(1, (tt - i) * 1.6));
-    var P = lerpPose(seq[i], seq[(i + 1) % n], fr), anc = P.anchor === 'bar' ? DG.BAR : DG.GROUND;
-    var J = place(P, 100, anc); Js.push(J); body = figure(J, P, false);
-  } else {
-    var s = spec.s, f = spec.f || spec.s, anchor = spec.anchor || f.anchor;
-    var sA = {}, fA = {}, k; for (k in s) sA[k] = s[k]; for (k in f) fA[k] = f[k];
-    sA.anchor = s.anchor || anchor; fA.anchor = f.anchor || anchor;
-    var ph = (ms % cyc) / cyc, t;
-    if (mode === 'hold') t = 1;
-    else if (mode === 'travel') t = ease(Math.min(1, ph * 1.25));
-    else t = ease(ph < 0.5 ? ph * 2 : 2 - ph * 2);
-    var sx = mode === 'travel' ? 100 - (spec.span || 38) : 100, fx = mode === 'travel' ? 100 + (spec.span || 38) : 100;
-    var Pm = lerpPose(sA, fA, t), Jm = place(Pm, sx + (fx - sx) * t, spec.ay);
-    var Jf = place(fA, fx, spec.ay);
-    Js = [place(sA, sx, spec.ay), Jf];
-    if (mode !== 'hold') body += figure(Jf, fA, true); /* faint finish pose as a target */
-    body += figure(Jm, Pm, false);
+    var P = lerpPose(seq[i], seq[(i + 1) % n], fr);
+    return { P: P, J: place(P, 100, P.anchor === 'bar' ? DG.BAR : DG.GROUND) };
+  }
+  var s = spec.s, f = spec.f || spec.s, anchor = spec.anchor || f.anchor, sA = {}, fA = {}, k;
+  for (k in s) sA[k] = s[k]; for (k in f) fA[k] = f[k];
+  sA.anchor = s.anchor || anchor; fA.anchor = f.anchor || anchor;
+  var ph = (ms % cyc) / cyc, t = mode === 'hold' ? 1 : mode === 'travel' ? ease(Math.min(1, ph * 1.25)) : ease(ph < 0.5 ? ph * 2 : 2 - ph * 2);
+  var sx = mode === 'travel' ? 100 - (spec.span || 38) : 100, fx = mode === 'travel' ? 100 + (spec.span || 38) : 100;
+  var Pm = lerpPose(sA, fA, t);
+  return { P: Pm, J: place(Pm, sx + (fx - sx) * t, spec.ay), sA: sA, fA: fA, sx: sx, fx: fx };
+}
+function staticSVG(spec) {
+  var mode = spec.mode || 'move', Js = [], body = '';
+  if (mode === 'flow') { var p0 = poseAt(spec, 0); Js = [p0.J]; }
+  else {
+    var q = poseAt(spec, 0), Jf = place(q.fA, q.fx, spec.ay);
+    Js = [place(q.sA, q.sx, spec.ay), Jf];
+    if (mode !== 'hold') body = figure(Jf, q.fA, true);
   }
   var ground = spec.noGround ? '' : spec.slope ? '<path d="M0 ' + (DG.GROUND + 14) + 'L200 ' + (DG.GROUND - 22) + '" stroke="' + COL.prop + '" stroke-width="2.5"/>' :
     ln([6, DG.GROUND], [194, DG.GROUND], COL.prop, 2.5);
-  return '<svg viewBox="0 ' + (spec.anchor === 'bar' || (spec.f && spec.f.anchor === 'bar') || (spec.s && spec.s.anchor === 'bar') || (spec.props || []).join(',').indexOf('bar') >= 0 ? 0 : 24) + ' ' + DG.W + ' ' + (DG.H - ((spec.anchor === 'bar' || (spec.props || []).join(',').indexOf('bar') >= 0) ? 0 : 24)) + '" xmlns="http://www.w3.org/2000/svg">' + ground + props(spec.props, Js) + body + '</svg>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ' + ST.vy + ' ' + DG.W + ' ' + ST.vh + '" width="' + DG.W + '" height="' + ST.vh + '">' +
+    ground + props(spec.props, Js) + body + '</svg>';
+}
+function usesBar(spec) {
+  var all = [spec.anchor, spec.s && spec.s.anchor, spec.f && spec.f.anchor].join(',') + ',' + JSON.stringify(spec.props || []) + ',' + JSON.stringify(spec.seq || []);
+  return all.indexOf('bar') >= 0 || all.indexOf('rings') >= 0;
+}
+function stageSet(spec) {
+  var st = $('stage');
+  if (!ST.cv) {
+    st.innerHTML = '<div id="sbox" style="position:relative;width:100%"><img id="simg" style="position:absolute;left:0;top:0;width:100%;height:100%" alt="">' +
+      '<canvas id="scv" style="position:absolute;left:0;top:0;width:100%;height:100%"></canvas></div>';
+    ST.cv = $('scv'); ST.cx = ST.cv.getContext('2d'); ST.img = $('simg');
+  }
+  ST.spec = spec;
+  $('sbox').style.display = spec ? 'block' : 'none';
+  if (!spec) return;
+  ST.vy = usesBar(spec) ? 0 : 24; ST.vh = DG.H - ST.vy;
+  var box = $('sbox'), w = st.clientWidth, h = Math.round(w * ST.vh / DG.W);
+  var avail = st.clientHeight || Math.round(window.innerHeight * 0.4);
+  if (h > avail) { h = avail; w = Math.round(h * DG.W / ST.vh); }
+  box.style.width = w + 'px'; box.style.height = h + 'px';
+  var dpr = Math.min(window.devicePixelRatio || 1, 2), cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+  if (ST.cv.width !== cw || ST.cv.height !== ch) { ST.cv.width = cw; ST.cv.height = ch; }
+  ST.w = cw; ST.h = ch; ST.sc = cw / DG.W;
+  ST.img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(staticSVG(spec));
+}
+function cl(c, p, q, col, w) { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); c.stroke(); }
+function stageDraw(ms) {
+  var c = ST.cx, spec = ST.spec; if (!c || !spec) return;
+  c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, ST.w, ST.h);
+  c.setTransform(ST.sc, 0, 0, ST.sc, 0, -ST.vy * ST.sc); c.lineCap = 'round';
+  var r = poseAt(spec, ms), J = r.J, P = r.P, sw = 4.4;
+  cl(c, J.neck, J.e2, COL.far, sw); cl(c, J.e2, J.h2, COL.far, sw); cl(c, J.hip, J.k2, COL.far, sw); cl(c, J.k2, J.a2, COL.far, sw);
+  if (!P.front) cl(c, J.a2, J.f2, COL.far, sw - 1);
+  cl(c, J.hip, J.neck, COL.glow, 13); cl(c, J.hip, J.k1, COL.glow, 11); cl(c, J.k1, J.a1, COL.glow, 11); cl(c, J.neck, J.e1, COL.glow, 11); cl(c, J.e1, J.h1, COL.glow, 11);
+  if (P.arch) {
+    var mx = (J.hip[0] + J.neck[0]) / 2, my = (J.hip[1] + J.neck[1]) / 2, ang = rad(P.t + 90);
+    c.strokeStyle = COL.ink; c.lineWidth = sw + 1.6; c.beginPath(); c.moveTo(J.hip[0], J.hip[1]);
+    c.quadraticCurveTo(mx + Math.cos(ang) * P.arch, my - Math.sin(ang) * P.arch, J.neck[0], J.neck[1]); c.stroke();
+  } else cl(c, J.hip, J.neck, COL.ink, sw + 1.6);
+  cl(c, J.hip, J.k1, COL.ink, sw); cl(c, J.k1, J.a1, COL.ink, sw); if (!P.front) cl(c, J.a1, J.f1, COL.ink, sw - 1);
+  cl(c, J.neck, J.e1, COL.ink, sw); cl(c, J.e1, J.h1, COL.ink, sw);
+  c.fillStyle = COL.acc; c.beginPath(); c.arc(J.head[0], J.head[1], DG.HR, 0, Math.PI * 2); c.fill();
 }
 
 /* ---------- sound: short beeps for the last 3 seconds and each change ---------- */
@@ -268,25 +315,31 @@ function enter(i) {
   var show = p.kind === 'rest' ? nextWork(idx) : p.kind === 'done' ? null : (p.move || p.name ? p : nextWork(idx));
   var label = { ready: 'GET READY', work: 'WORK', rest: 'REST', done: 'DONE' }[p.kind];
   $('phase').className = 'phase c-' + p.kind; $('phase').textContent = label;
-  $('clock').className = 'clock c-' + p.kind; $('prog').style.background = { ready: '#F2B630', work: '#FF914D', rest: '#74C0FC', done: '#7ED957' }[p.kind];
+  $('clock').className = 'clock c-' + p.kind; TXT.clock = null; $('prog').style.background = { ready: '#F2B630', work: '#FF914D', rest: '#74C0FC', done: '#7ED957' }[p.kind];
   if (p.kind === 'done') {
     $('name').textContent = 'Nice work'; $('cue').textContent = W.name + ' complete.'; $('meta').textContent = '';
-    $('next').textContent = ''; $('stage').innerHTML = '';
+    $('next').textContent = ''; stageSet(null);
   } else {
     var m = show && show.move, spec = specFor(m);
     $('name').textContent = p.kind === 'rest' ? 'Next: ' + (show ? show.name : '') : (show ? show.name : '');
     $('cue').textContent = cueFor(m, spec);
     $('meta').textContent = p.kind === 'work' ? (p.reps ? p.reps + ' reps' : 'Set ' + p.set + ' of ' + p.of) +
       (p.reps && p.of > 1 ? ' · set ' + p.set + ' of ' + p.of : '') : p.kind === 'rest' ? 'Breathe' : 'Starting with';
+    stageSet(spec); stageDraw(0);
     var after = p.kind === 'work' ? nextWork(idx) : null;
-    $('next').textContent = !after ? 'Last set' : after.name === p.name ? 'Then: set ' + after.set + ' of ' + after.of : 'Then: ' + after.name;
+    $('next').textContent = p.kind !== 'work' ? '' : !after ? 'Last set' : after.name === p.name ? 'Then: set ' + after.set + ' of ' + after.of : 'Then: ' + after.name;
   }
-  $('count').textContent = Math.min(plan.segs, p.si + 1) + ' / ' + plan.segs;
+  if (!Q.fps) $('count').textContent = Math.min(plan.segs, p.si + 1) + ' / ' + plan.segs;
   drawBars();
   if (p.kind === 'work') beep(988, 0.35); else if (p.kind === 'rest') beep(523, 0.35); else if (p.kind === 'done') { beep(784, 0.25); setTimeout(function () { beep(1047, 0.5); }, 260); }
 }
+var TXT = {};
+function setText(id, v) { if (TXT[id] !== v) { TXT[id] = v; $(id).textContent = v; } }
+function setScale(el, f) { if (el) { var v = 'scaleX(' + f.toFixed(3) + ')'; if (el._s !== v) { el._s = v; el.style.transform = el.style.webkitTransform = v; } } }
 function fmt(ms) { var s = Math.max(0, Math.ceil(ms / 1000)), m = Math.floor(s / 60); return m + ':' + (s % 60 < 10 ? '0' : '') + (s % 60); }
+var FPS = { n: 0, t: 0 };
 function frame(now) {
+  if (Q.fps) { FPS.n++; if (now - FPS.t > 1000) { setText('count', Math.round(FPS.n * 1000 / (now - FPS.t)) + ' fps'); FPS.n = 0; FPS.t = now; } }
   var dt = last ? Math.min(1000, now - last) : 0; last = now;
   if (!paused) {
     left -= dt; anim += dt;
@@ -295,14 +348,10 @@ function frame(now) {
     if (left <= 0) { if (idx < plan.phases.length - 1) enter(idx + 1); else { left = 0; } }
   }
   var cur = plan.phases[idx];
-  $('clock').textContent = cur.kind === 'done' ? '✓' : fmt(left);
+  setText('clock', cur.kind === 'done' ? '✓' : fmt(left));
   var frac = 1 - Math.max(0, left) / (cur.secs * 1000);
-  $('prog').style.width = (frac * 100).toFixed(1) + '%';
-  var sb = document.getElementById('segb'); if (sb) sb.style.width = (frac * 100).toFixed(1) + '%';
-  if (cur.kind !== 'done') {
-    var show = cur.kind === 'rest' ? nextWork(idx) : (cur.move ? cur : nextWork(idx));
-    $('stage').innerHTML = diagramFrame(specFor(show && show.move), paused ? 0 : anim);
-  }
+  setScale($('prog'), frac); setScale(document.getElementById('segb'), frac);
+  if (cur.kind !== 'done' && !paused) stageDraw(anim);
   window.requestAnimationFrame(frame);
 }
 
@@ -315,6 +364,7 @@ var player = window.player = {
   prev: function () { if (plan) enter(left > (plan.phases[idx].secs * 1000 - 3000) ? idx - 1 : idx); },
   restart: function () { if (plan) enter(0); }
 };
+window.addEventListener('resize', function () { if (ST.spec) { stageSet(ST.spec); stageDraw(anim); } });
 document.addEventListener('keydown', function (e) {
   var k = e.keyCode;
   if (k === 32 || k === 13 || k === 179) player.toggle();
@@ -328,6 +378,7 @@ if (!W) {
 } else {
   $('wname').textContent = W.name;
   enter(0);
+  setTimeout(function () { if (ST.spec) stageSet(ST.spec); }, 50);
   window.requestAnimationFrame(frame);
 }
 })();
