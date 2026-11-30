@@ -263,7 +263,7 @@ function stageSet(spec) {
   var avail = st.clientHeight || Math.round(window.innerHeight * 0.4);
   if (h > avail) { h = avail; w = Math.round(h * DG.W / ST.vh); }
   box.style.width = w + 'px'; box.style.height = h + 'px';
-  var dpr = Math.min(window.devicePixelRatio || 1, 2), cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+  var dpr = Q.dpr ? Math.min(parseFloat(Q.dpr) || 1, 2) : 1, cw = Math.round(w * dpr), ch = Math.round(h * dpr);
   if (ST.cv.width !== cw || ST.cv.height !== ch) { ST.cv.width = cw; ST.cv.height = ch; }
   ST.w = cw; ST.h = ch; ST.sc = cw / DG.W;
   ST.img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(staticSVG(spec));
@@ -276,7 +276,7 @@ function stageDraw(ms) {
   var r = poseAt(spec, ms), J = r.J, P = r.P, sw = 4.4;
   cl(c, J.neck, J.e2, COL.far, sw); cl(c, J.e2, J.h2, COL.far, sw); cl(c, J.hip, J.k2, COL.far, sw); cl(c, J.k2, J.a2, COL.far, sw);
   if (!P.front) cl(c, J.a2, J.f2, COL.far, sw - 1);
-  cl(c, J.hip, J.neck, COL.glow, 13); cl(c, J.hip, J.k1, COL.glow, 11); cl(c, J.k1, J.a1, COL.glow, 11); cl(c, J.neck, J.e1, COL.glow, 11); cl(c, J.e1, J.h1, COL.glow, 11);
+  if (Q.glow !== '0') { cl(c, J.hip, J.neck, COL.glow, 13); cl(c, J.hip, J.k1, COL.glow, 11); cl(c, J.k1, J.a1, COL.glow, 11); cl(c, J.neck, J.e1, COL.glow, 11); cl(c, J.e1, J.h1, COL.glow, 11); }
   if (P.arch) {
     var mx = (J.hip[0] + J.neck[0]) / 2, my = (J.hip[1] + J.neck[1]) / 2, ang = rad(P.t + 90);
     c.strokeStyle = COL.ink; c.lineWidth = sw + 1.6; c.beginPath(); c.moveTo(J.hip[0], J.hip[1]);
